@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fresh,validate,safeURL,dateValid,createProduct,createOffer,addPrice,latest,groups,targetReached,totalRecords,change} from '../dist/model.mjs';
+const day='2026-12-20';
+function sample(){const s=fresh(), p=createProduct('Test','Электроника',100000,'',day),o=createOffer('kaspi','https://kaspi.kz/shop/p/example/','Алматы');s.products.push(p);p.offers.push(o);return {s,p,o}}
+test('empty data',()=>assert.deepEqual(validate(fresh(),day),fresh()));
+test('JSON roundtrip',()=>{const {s,o}=sample();addPrice(o,90000,day);assert.deepEqual(validate(JSON.parse(JSON.stringify(s)),day),s)});
+test('valid store URLs strip parameters',()=>assert.equal(safeURL('https://www.kaspi.kz/shop/p/test/?token=secret#foo','kaspi'),'https://www.kaspi.kz/shop/p/test/'));
+test('reject unsafe and unrelated URLs',()=>{for(const url of ['javascript:alert(1)','http://kaspi.kz/shop/','https://kaspi.kz.evil.test/shop/','https://evil.test/?kaspi.kz','https://user:pass@kaspi.kz/shop/','https://kaspi.kz:8080/shop/','https://www.sulpak.kz/product/']) assert.throws(()=>safeURL(url,'kaspi'))});
+test('reject invalid dates',()=>{for(const d of ['2026-02-30','2026-13-01','bad','2026-1-1'])assert.equal(dateValid(d),false);assert.equal(dateValid('2024-02-29'),true)});
+test('reject invalid price',()=>{for(const value of [0,-1,1.5,Infinity,'90000',1e10]){const {s,o}=sample();addPrice(o,value,day);assert.throws(()=>validate(s,day))}});
+test('reject future price dates',()=>{const {s,o}=sample();addPrice(o,90000,'2026-12-21');assert.throws(()=>validate(s,day))});
+test('reject duplicate IDs',()=>{const {s,p,o}=sample();o.id=p.id;assert.throws(()=>validate(s,day))});
+test('reject invalid IDs',()=>{const {s,p}=sample();p.id='<script>';assert.throws(()=>validate(s,day))});
+test('target fresh versus stale',()=>{const {p,o}=sample();addPrice(o,90000,'2026-12-13');assert.equal(targetReached(p,day),true);assert.equal(targetReached(p,'2026-12-21'),false)});
+test('latest same-date entry wins',()=>{const {o}=sample();addPrice(o,100000,day);addPrice(o,80000,day);assert.equal(latest(o).price,80000);assert.equal(change(o),-20000)});
+test('city grouping and min',()=>{const {p,o}=sample();addPrice(o,90000,day);const o2=createOffer('sulpak','https://sulpak.kz/product/test','алматы');addPrice(o2,95000,day);const o3=createOffer('mechta','https://mechta.kz/product/test','Астана');addPrice(o3,80000,day);p.offers.push(o2,o3);assert.equal(groups(p,day).length,2);assert.equal(groups(p,day)[0].best.record.price,90000);assert.equal(groups(p,day)[0].spread,5000)});
+test('duplicate price not stored',()=>{const {s,o}=sample();addPrice(o,90000,day);assert.throws(()=>addPrice(o,90000,day));assert.equal(totalRecords(s),1)});
+test('reject oversized product list',()=>assert.throws(()=>validate({version:1,products:Array(301).fill({})},day)));
+test('unknown keys removed',()=>{const {s,p}=sample();s.secrets='not preserved';p.extra='not preserved';assert.equal('secrets' in validate(s,day),false);assert.equal('extra' in validate(s,day).products[0],false)});
+test('wrong schema rejected',()=>assert.throws(()=>validate({version:2,products:[]},day)));
